@@ -431,6 +431,26 @@
 
 ---
 
+## 共通：サイト全体の Basic 認証
+- 前提：`SiteBasicAuth:Enabled=true`、ID とパスワードを設定済み（別の前提がある場合を除く）
+
+| No | 前提 | 手順 | 期待結果 | 証跡 |
+|---|---|---|---|---|
+| SBA-001 | 認証なし | 1) `/`、Login、Register、`/MyPage`、`/css/site.css`、`/manifest.webmanifest`、`/Error/404`、存在しない URL にアクセス | すべて401。`WWW-Authenticate: Basic`、`Cache-Control: no-store`、セキュリティヘッダーあり。本文は `text/plain` で、エラーページに置き換わらない | NT |
+| SBA-002 | 認証なし（antiforgery トークンは正しい） | 1) Login、Register、`/Identity/Account/GuestLogin` へ POST | 401。ユーザーは作成されない | NT/DB |
+| SBA-003 | ID・パスワードの片方または両方が誤り、ヘッダーの形式が不正 | 1) `/` と `/css/site.css` にアクセス | 401 | NT |
+| SBA-004 | 正しい ID とパスワード | 1) `/`、Login、`/css/site.css`、`/MyPage`、存在しない URL にアクセス 2) ゲストログイン | 1) 200、200、200、Login へ302、404のエラーページ 2) 302で `/MyPage` へ遷移し、200で表示される | NT/SS |
+| SBA-005 | 認証なし、ログイン済み（UserA） | 1) `/MyPage` にアクセス | 401（アプリのログインだけでは通らない） | NT |
+| SBA-006 | 認証なし | 1) `/health` 2) `/health/`、`/Health`、`/healthz`、`POST /health` | 1) 200。認証サービス・DB を実行しない 2) 401 | NT |
+| SBA-007 | ID かパスワードが未設定・空白、ID にコロンを含む、Key Vault 参照が未解決 | 1) `/`、Login、`/css/site.css`、存在しない URL、`/health` にアクセス | `/health` は200、ほかは503（`WWW-Authenticate` なし）。ログには設定の名前だけが出る | NT/LOG |
+| SBA-008 | 認証なし、HTTPS のポートが分かる構成 | 1) HTTP で `/` にアクセス | 認証を求めずに HTTPS へ307リダイレクト | NT |
+| SBA-009 | ログレベル Trace | 1) 正しい値と誤った値でアクセス | ID・パスワード・`Authorization` の値はログに出ない | LOG |
+| SBA-010 | 各環境の appsettings | 1) 設定を読み込む | Development は無効、Staging / Production は有効。ID とパスワードは含まれない | - |
+| SBA-011 | HTTPS のポートが分からない構成 | 1) HTTP で `/` にアクセス（認証なし、正しい ID とパスワードの両方） 2) HTTP で `/health` にアクセス | 1) どちらも403（`WWW-Authenticate` なし） 2) 200 | NT |
+| SBA-012 | Development で `SiteBasicAuth:Enabled=true` | 1) `/ApplyDatabaseMigrations` へ POST（認証なし、正しい ID とパスワード） | 認証なしは401。正しい場合はエンドポイントまで届く（DbContext の指定がないため400） | NT |
+
+---
+
 ## 共通：画像配信（`GET /images/{imageId}`）
 - 認証必須、キャッシュ `private, no-store`、参照元ベースで認可、条件により404（存在秘匿）
 

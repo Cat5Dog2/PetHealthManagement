@@ -441,6 +441,17 @@
 - 決定事項：DB を利用しない期間の期限切れゲストは、次の DB 利用後に整理する。認証 Cookie は 8 時間の期限で失効するため、物理削除が遅れても期限後にゲストとして操作されることはない。
 - 決定事項：監視用の `GET /health` は匿名で 200・`text/plain` の `Healthy` を返す。ルーティング後に短絡し、Cookie 検証・DB 接続・ゲスト整理を行わない。Azure SQL の既存無料オファーと超過課金設定は維持し、最小 vCore・自動休止・接続ツールの切断・消費量の監視で費用を抑える。無料枠内を保証する仕様ではない。
 - 決定事項（要確認）：レート制限の単位は `HttpContext.Connection.RemoteIpAddress`。アプリは転送ヘッダー（`X-Forwarded-For`）を処理していないため、App Service 上では前段のロードバランサーの IP になり、全利用者で 1 つの枠を共有する可能性がある。本番での値を確認し、必要なら `ASPNETCORE_FORWARDEDHEADERS_ENABLED` の設定などを別タスクで判断する。
+- [x] **サイト全体の Basic 認証（2026-12 実施）**：本番サイトを普段は閉じておき、見せたい人にだけ URL とパスワードを渡す
+  - [x] `SiteBasicAuthMiddleware` と設定 `SiteBasicAuth`、統合テスト
+  - [x] デプロイ後・rollback 後の smoke（`scripts/local-smoke.sh`、`cd.yml`、`rollback-production.yml`）の対応
+  - [x] 仕様書と README の更新
+  - [ ] 本番の App Service と GitHub Environment `production` の設定（マージ前に実施）
+- 決定事項：対象は `/health`（完全一致）を除く全パスとし、HTTPS への転送の後、ルーティングと Identity の認証より前で判定する。401 / 403 / 503 は共通エラーページに置き換えない。HTTPS へ転送できない HTTP のリクエストには、認証を求めず 403 を返す。AGENTS.md 0.1 のステータスコードの規則は、Basic 認証を通ったリクエストに適用する。
+- 決定事項：既定は有効とし、Development（自動テストを含む）だけ無効にする。有効なのに ID かパスワードを使えない場合は、起動を止めずに `/health` 以外へ 503 を返す（`/health` を保ち、Free F1 での再起動の繰り返しを避けるため）。
+- 決定事項：パスワードは Key Vault reference、ID は App Service の設定で渡す。smoke 用には同じ値を Secret `SITE_BASIC_AUTH_USERNAME` / `SITE_BASIC_AUTH_PASSWORD` に置き、スクリプトへは引数ではなく環境変数で渡す。
+- 決定事項：デプロイ後の起動待ちは、認証ありのトップが 200、認証なしのトップが 401 の両方になるまで待つ（切り替え中は旧版が応答することがあるため）。
+- 決定事項：smoke は、認証情報を渡されたときは `https://` のサイト自身にだけリクエストを送る。URL が別オリジンの場合や、オリジンを読み取れない場合は、送る前に失敗させる。
+- 決定事項：`Rollback Production` は、サイトを Basic 認証で閉じない `target_ref` をデプロイ前に拒否する。ソースの記述だけでは本番で有効になる保証がないため、publish した成果物を Production として起動し、認証なしで 401 になることまで確かめる。同じ確認を CI でも実行する。これらの確認と rollback 後の smoke には `main` のスクリプトを使う。
 - [ ] **第2段階以降の候補**：健康ログを使った分析画面、予定を使った月間カレンダー画面、設定画面の拡張（通知/バックアップ/規約/アプリ情報）
 - [ ] 監査ログ（Admin削除など）
 - [ ] UI改善（入力補助のさらなる拡充、削除確認のモーダル化、一覧の検索条件保持）

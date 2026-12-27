@@ -86,6 +86,8 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          SITE_BASIC_AUTH_PASSWORD: ${{ secrets.SITE_BASIC_AUTH_PASSWORD }}
+          SITE_BASIC_AUTH_USERNAME: ${{ secrets.SITE_BASIC_AUTH_USERNAME }}
           SKIP_SMOKE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_smoke == 'true' }}
           SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_IMAGE_URL: ${{ vars.SMOKE_TEST_IMAGE_URL }}
@@ -100,6 +102,8 @@ jobs:
           if [[ "$SKIP_SMOKE" != "true" ]]; then
             [[ -n "$SMOKE_TEST_EMAIL" ]] || { echo "Missing production secret SMOKE_TEST_EMAIL"; exit 1; }
             [[ -n "$SMOKE_TEST_PASSWORD" ]] || { echo "Missing production secret SMOKE_TEST_PASSWORD"; exit 1; }
+            [[ -n "$SITE_BASIC_AUTH_USERNAME" ]] || { echo "Missing production secret SITE_BASIC_AUTH_USERNAME"; exit 1; }
+            [[ -n "$SITE_BASIC_AUTH_PASSWORD" ]] || { echo "Missing production secret SITE_BASIC_AUTH_PASSWORD"; exit 1; }
           else
             echo "Skipping smoke test configuration validation for this manual run."
           fi
@@ -127,6 +131,8 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_smoke == 'true') }}
         env:
           APP_BASE_URL: ${{ vars.APP_BASE_URL }}
+          SITE_BASIC_AUTH_USERNAME: ${{ secrets.SITE_BASIC_AUTH_USERNAME }}
+          SITE_BASIC_AUTH_PASSWORD: ${{ secrets.SITE_BASIC_AUTH_PASSWORD }}
           SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
           SMOKE_TEST_IMAGE_URL: ${{ vars.SMOKE_TEST_IMAGE_URL }}

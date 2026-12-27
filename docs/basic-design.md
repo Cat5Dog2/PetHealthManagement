@@ -72,7 +72,7 @@
 - 本番の機密情報は **Azure Key Vault を正**とする。
 - App Service 側には機密値そのものを置かず、**Key Vault reference を使った app settings / connection strings** を置く。
 - App Service には **system-assigned managed identity** を有効化し、Key Vault にはその ID に対して secrets の読み取り権限のみを付与する。
-- `ConnectionStrings__DefaultConnection` のような機密値は Key Vault reference 経由で渡す。
+- `ConnectionStrings__DefaultConnection` や `SiteBasicAuth__Password` のような機密値は Key Vault reference 経由で渡す。
 - `Storage__RootPath` のような **非機密設定は App Service 構成に平文で置く**。Key Vault には入れない。
 - 理由
   - Microsoft は機密値の保管先として Key Vault を案内しており、App Service からは Key Vault reference を使ってコード変更なしで参照できる。
@@ -405,6 +405,8 @@ public class ImageItemViewModel
 
 ## 6. 認可・ステータスコード方針
 
+> サイト全体の Basic 認証（6.5）が有効な環境では、6.1〜6.4 は Basic 認証を通ったリクエストに適用する。
+
 ### 6.1 未ログイン
 - 機能画面：ログインへリダイレクト（Cookie 認証の既定動作）
 - 画像：`GET /images/{imageId}` もログインへリダイレクト（`[Authorize]`）
@@ -430,6 +432,22 @@ public class ImageItemViewModel
 - ゲストのペットは常に非公開にする。`PetsController` の Create / Edit の POST で `IsPublic = false` に固定する（フォームの表示に頼らない）。
 - 表示：`_LoginPartial` の「アカウント」リンクと MyPage の「パスワード変更」はゲストに表示しない。`_PetForm` は公開チェックボックスの代わりに説明文を表示する。
 - `/Account/EditProfile` と `/Account/Delete`（本人による削除。パスワード不要）はゲストも使える。
+
+### 6.5 サイト全体の Basic 認証
+- 本番サイトを普段は閉じておくための仕組み。アプリの認証（Identity）とは独立し、`SiteBasicAuthMiddleware` で判定する。運用手順は README の「サイト全体の Basic 認証」を正とする。
+- 位置は `UseHttpsRedirection` の後、`UseRouting` の前とする。
+  - HTTPS への転送を先に行い、ID とパスワードを平文で送らせない。`UseHttpsRedirection` は HTTPS のポートが分からないと転送せずに素通しするため、HTTPS でないリクエストには認証を求めず 403 を返す。
+  - ルーティングの前に置き、`MapStaticAssets` の静的ファイル、匿名可の画面、エラーページを含む全エンドポイントを対象にする。
+  - Development だけで使う `UseMigrationsEndPoint` も、対象に含めるためこの後に置く。
+  - セキュリティヘッダーは、これより前のミドルウェアが 401 / 403 / 503 にも付ける。
+- 対象外は `/health` だけ（文字列の完全一致。大文字小文字も区別する）。`/health` への `POST` などで 405 になった場合、再実行されるエラーページは対象になるため 401 を返す。
+- 401 / 403 / 503 は `text/plain` の短い本文と `Cache-Control: no-store` で返す。`IStatusCodePagesFeature` を無効にし、`UseStatusCodePagesWithReExecute` によるエラーページの再実行の対象から外す。
+- `_Layout.cshtml` の `manifest` の link には `crossorigin="use-credentials"` を付ける。ブラウザは既定では認証情報なしで取得するため、付けないと manifest だけ 401 になる。
+- 設定は `SiteBasicAuth:Enabled` / `Username` / `Password`。`Enabled` の既定は true とし、`appsettings.Development.json` だけ false にする（環境名の誤りや設定の読み込み漏れで公開しないため）。
+- 有効なのに ID かパスワードを使えない場合は、`/health` 以外に 503 を返す。未設定・空白のほか、解決できていない Key Vault reference（App Service は参照の文字列をそのまま渡す）と、コロンを含む ID も該当する。
+  - 起動は失敗させない。`/health` の応答を保ち、Free F1 で再起動が繰り返されるのを避けるため。
+- ID とパスワードは SHA-256 のハッシュ同士を `CryptographicOperations.FixedTimeEquals` で比べる。ID が誤っていてもパスワードの比較まで行う。
+- ログには、使えない設定の名前だけを起動時に出す。ID・パスワード・`Authorization` ヘッダーは出さない。
 
 ---
 
@@ -767,6 +785,7 @@ public class HealthLogEditViewModel
 ### 10.6 生存監視
 - `GET /health` は `200`、`text/plain` の `Healthy`、`Cache-Control: no-store` を返す。
 - ルーティングで `ShortCircuit` し、認証 Cookie の検証・DB 接続・ゲスト整理を行わない。既存の HTTPS リダイレクトとセキュリティヘッダーは適用する。
+- サイト全体の Basic 認証（6.5）の対象外とする。
 - アプリプロセスの生存だけを確認するエンドポイントであり、DB や画像ストレージの可用性を保証しない。ログイン・一覧・画像配信の確認は既存のデプロイ後 smoke で別途行う。
 
 ---

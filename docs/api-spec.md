@@ -22,6 +22,7 @@
 - 認証：ASP.NET Core Identity（Cookie認証）
 - 認可：ロール（Admin）＋所有者チェック（`UserId`一致）
 - [Authorize]：要認証ルートに付与
+- サイト全体の Basic 認証が有効な環境では、本書の各エンドポイントは Basic 認証を通ったリクエストに対する仕様とする（1.15）
 
 - ログイン済み時のアクセス制御（要点）：
   - **健康ログ / 予定 / 通院履歴**
@@ -228,7 +229,21 @@
 ### 1.14 生存監視 `GET /health`
 - 認証不要。`200 OK`、`Content-Type: text/plain; charset=utf-8`、本文 `Healthy`、`Cache-Control: no-store` を返す。
 - ルーティング後に短絡し、Cookie 検証・DB 接続・ゲスト整理を実行しない。既存の HTTPS リダイレクトとセキュリティヘッダーは適用する。
+- サイト全体の Basic 認証（1.15）の対象外。
 - アプリプロセスの生存確認用であり、DB・画像ストレージの可用性やログインの成否は検査しない。
+
+---
+
+### 1.15 サイト全体の Basic 認証
+- 対象：`/health`（完全一致）を除くすべての URL と HTTP メソッド。静的ファイル、匿名可の画面、エラーページを含む。
+- 既定：Development は無効、それ以外は有効（`SiteBasicAuth:Enabled`）。
+- リクエスト：`Authorization: Basic <base64(ID:パスワード)>`（文字コードは UTF-8）
+- レスポンス
+  - ヘッダーがない・形式が不正・ID かパスワードが誤り：`401`、`WWW-Authenticate: Basic realm="PetHealthManagement", charset="UTF-8"`
+  - 有効なのに ID かパスワードを使えない（未設定など）：`503`（`WWW-Authenticate` なし）
+  - HTTPS へリダイレクトできない HTTP のリクエスト：`403`（`WWW-Authenticate` なし。`Authorization` があっても受け付けない）
+  - いずれも `Content-Type: text/plain; charset=utf-8`、`Cache-Control: no-store`。共通エラーページ（1.6）には置き換えない
+- HTTP でのアクセスは、認証を求める前に HTTPS へリダイレクトする。
 
 ---
 

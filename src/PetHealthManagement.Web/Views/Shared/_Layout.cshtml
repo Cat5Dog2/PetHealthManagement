@@ -6,7 +6,8 @@
     <meta name="theme-color" content="#2f9e9b" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#12211f" media="(prefers-color-scheme: dark)" />
     <title>@ViewData["Title"] - うちの子健康カルテ</title>
-    <link rel="manifest" href="~/manifest.webmanifest" />
+    @* 既定では認証情報なしで取得され、サイト全体の Basic 認証で 401 になるため、認証情報を付けさせる *@
+    <link rel="manifest" href="~/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="icon" type="image/png" sizes="192x192" href="~/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="~/icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="~/lib/bootstrap/dist/css/bootstrap.min.css" />

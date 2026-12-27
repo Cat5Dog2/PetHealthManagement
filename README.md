@@ -59,6 +59,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-certs.ps1 -Trust
 - `appsettings.Production.json` は Production 用のストレージ・ログ既定値を持ち、`ConnectionStrings__DefaultConnection` は環境変数や秘密情報ストアで与える前提です
 - `AzureMonitor:ServiceName` は既定で `PetHealthManagement.Web` を使います
 - Application Insights の接続文字列は `APPLICATIONINSIGHTS_CONNECTION_STRING` または `AzureMonitor__ConnectionString` で与えます
+- `SiteBasicAuth:Enabled` は `appsettings.json` で `true`、`appsettings.Development.json` で `false` です。ID とパスワードはリポジトリに置きません（「サイト全体の Basic 認証」を参照）
 - 起動時に `Storage:RootPath` が未設定なら fail fast します
 - `Staging` / `Production` で Development の LocalDB 接続文字列を使おうとした場合も fail fast します
 - `ConnectionStrings__DefaultConnection` や `Storage__RootPath` のような標準 ASP.NET Core キーで上書きできます
@@ -72,6 +73,58 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-certs.ps1 -Trust
   - `GuestLogin__Enabled`：`false` にするとボタンを表示せず、`POST /Identity/Account/GuestLogin` は 404 になります（既定 `true`）
   - `GuestLogin__CleanupEnabled`：`false` にすると自動削除を止めます（既定 `true`）
 - ゲストログインは IP アドレス単位で 10 分に 5 回までです。アプリは転送ヘッダー（`X-Forwarded-For`）を処理していないため、App Service 上では前段の IP で数えられ、全利用者で 1 つの枠になる可能性があります（`todo.md` の要確認事項）
+
+## サイト全体の Basic 認証
+
+本番サイトは普段は閉じておき、見せたい人にだけ URL・ID・パスワードを渡します。アプリのログインとは別の仕組みで、その手前で判定します。
+
+- 対象はすべてのパスです。静的ファイル、ログイン、新規登録、ゲストログイン、エラーページも含みます
+- 対象外は `/health` だけです（大文字小文字を含む完全一致。`/health/` や `/Health` は対象）。DB へ接続しない動作は変わりません
+- 認証がない、または誤っている場合は `401` を返します。HTTP でのアクセスは、認証を求める前に HTTPS へ転送します。転送できない構成（HTTPS のポートが分からない場合）では、認証を求めずに `403` を返します
+- 有効なのに ID かパスワードを使えない場合は、`/health` 以外のすべてに `503` を返します。起動時のエラーログに、使えない設定の名前だけを出します。次の場合が該当します
+  - 値が未設定または空白
+  - Key Vault 参照を解決できていない
+  - ID にコロン（`:`）が入っている
+
+### 設定
+
+| App Service のアプリ設定 | 値 |
+|---|---|
+| `SiteBasicAuth__Username` | ID。半角英数字にする（コロンは使えない） |
+| `SiteBasicAuth__Password` | Key Vault 参照。例：`@Microsoft.KeyVault(SecretUri=https://<vault-name>.vault.azure.net/secrets/<secret-name>)` |
+| `SiteBasicAuth__Enabled` | 通常は設定しない（Development 以外は既定で有効）。`false` にすると全体を公開する |
+
+- パスワードは推測されないよう、32 文字以上のランダムな半角英数字にします
+- Key Vault 参照は、バージョンを付けない形にします。付けるとパスワードを変えたときに参照も書き換える必要があります
+- 平文で送られないよう、App Service の「構成 → 全般設定 → HTTPS のみ」をオンにします
+- デプロイ後の確認でも同じ ID とパスワードを使います。GitHub Environment `production` の Secret `SITE_BASIC_AUTH_USERNAME` と `SITE_BASIC_AUTH_PASSWORD` に同じ値を設定します
+- 外形監視を使う場合は、監視先を `/health` にします。ほかのパスは 401 になります
+
+ローカルで試す場合は、環境変数で有効にして起動します。
+
+```bash
+SiteBasicAuth__Enabled=true SiteBasicAuth__Username=local SiteBasicAuth__Password=local-only dotnet run --project src/PetHealthManagement.Web --launch-profile https
+```
+
+### 見せるときの手順
+
+1. シークレットウィンドウで URL を開き、ID とパスワードを入れるとトップが表示されることを確認する（休止後の初回は表示に時間がかかる）
+2. 相手に URL・ID・パスワードを伝える。パスワードは URL とは別の手段で送る。`https://ID:パスワード@...` の形の URL は、履歴や転送で漏れるため使わない
+3. アプリの中は「ゲストとして試す」から使えることを伝える
+4. 見せ終わったら、次の手順でパスワードを変更する。以前のパスワードでは開けなくなる
+
+### パスワードの変更手順
+
+1. 新しいパスワードを作り、Key Vault の secret に新しいバージョンとして保存する
+2. App Service に読み直させる。App Service は Key Vault の値を最大 24 時間キャッシュするため、保存しただけではすぐに切り替わらない。アプリ設定を何か 1 つ変更して保存すると、アプリが再起動し、参照も読み直される
+3. GitHub Environment `production` の Secret `SITE_BASIC_AUTH_PASSWORD` を同じ値に更新する。忘れると、次のデプロイ後の確認が失敗する
+4. シークレットウィンドウで、古いパスワードでは開けず、新しいパスワードで開けることを確認する
+
+ID を変える場合は、`SiteBasicAuth__Username` と Secret `SITE_BASIC_AUTH_USERNAME` を更新します。
+
+### 全体を公開する場合
+
+`SiteBasicAuth__Enabled=false` を App Service に設定します。その間は「認証なしのトップが 401 になる」確認に合わないため、`CD` のデプロイ後の確認は失敗します。閉じるときは、この設定を削除します。
 
 ## Azure App Service プラットフォーム決定
 
@@ -135,9 +188,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-certs.ps1 -Trust
 - App Service では **system-assigned managed identity** を有効化し、Key Vault には secret 読み取り権限だけを付与します
 - このアプリでは次を機密値として扱います
   - `ConnectionStrings__DefaultConnection`
+  - `SiteBasicAuth__Password`
   - 将来追加する外部サービス API key / secret
 - このアプリでは次を非機密設定として App Service 構成に直接置きます
   - `Storage__RootPath`
+  - `SiteBasicAuth__Username`
   - `ASPNETCORE_ENVIRONMENT`
 - 環境ごとに Key Vault を分け、production 用 secret は production 用 vault に閉じます
 
@@ -297,8 +352,12 @@ dotnet .\PetHealthManagement.Web.dll --apply-migrations
 
 - 現行構成では deployment slot をまだ使っていないため、**production への戻し方は「既知の良品 ref を再デプロイする」**を正とします
 - GitHub Actions の `.github/workflows/rollback-production.yml` を `workflow_dispatch` で手動実行し、`target_ref` に戻したい commit SHA / tag / branch を指定します
-- rollback workflow は対象 ref を checkout し、**Release build → full test → publish → Azure App Service deploy → post-rollback smoke** を 1 本で実行します
-- rollback 後の smoke は `CD` と同じ `APP_BASE_URL` / `SMOKE_TEST_EMAIL` / `SMOKE_TEST_PASSWORD` を使います。`SMOKE_TEST_IMAGE_URL` がある場合だけ認可付き画像 GET も確認します
+- rollback workflow は対象 ref を checkout し、**Release build → full test → publish → Basic 認証の確認 → Azure App Service deploy → post-rollback smoke** を 1 本で実行します
+- rollback 後の smoke は `CD` と同じ `APP_BASE_URL` / `SITE_BASIC_AUTH_USERNAME` / `SITE_BASIC_AUTH_PASSWORD` / `SMOKE_TEST_EMAIL` / `SMOKE_TEST_PASSWORD` を使います。`SMOKE_TEST_IMAGE_URL` がある場合だけ認可付き画像 GET も確認します
+- 対象 ref がサイトを Basic 認証で閉じることを、デプロイ前に 2 段階で確認します。ビルド前にソースを調べ（`check-site-basic-auth.sh`）、publish 後に成果物を Production として起動して、認証なしで 401 になることを確かめます（`check-published-basic-auth.sh`）。どちらかを満たさなければ、デプロイせずに止まります
+- 成果物の確認にはダミーの設定を使い、本番の DB や Azure には接続しません。CI でも同じ確認を実行します
+- これらの確認と rollback 後の smoke には、対象 ref のものではなく `main` のスクリプトを使います（古い smoke は、サイトが公開されていても成功するため）
+- Basic 認証を入れる前の版に戻したい場合は、その版から作ったブランチに Basic 認証の変更を取り込み、ブランチを `target_ref` に指定します。すぐに表示を止めたい場合は、App Service を停止します
 - schema 変更が後方互換でない場合は、アプリの rollback だけでは不整合が残るため、**migration 前バックアップから DB を復元する判断**まで含めて実施します
 - 将来 App Service の Standard 以上で slot 運用へ切り替える場合は、staging slot への deploy と swap-back を第一候補として再評価します
 
@@ -323,19 +382,21 @@ dotnet .\PetHealthManagement.Web.dll --apply-migrations
 - deploy job は GitHub Environment `production` に紐づけています。承認を入れたい場合は environment protection rules で制御します
 - デプロイ先は Azure App Service on Linux を前提とし、Azure への認証は GitHub Actions の OIDC (`azure/login`) を使います
 - この workflow はアプリ成果物のデプロイまでを担当します。schema 変更を含むリリースでは、先に `Production Migrations` workflow を流してから deploy job を進めます
-- deploy の最後に `scripts/local-smoke.sh --use-existing-app` を実行し、**ログイン / 一覧表示** を post-deploy smoke として必須化しています。`SMOKE_TEST_IMAGE_URL` が設定されている場合は **画像 GET** も確認します
+- deploy の最後に `scripts/local-smoke.sh --use-existing-app` を実行し、**認証なしのトップが 401 になること / ログイン / 一覧表示** を post-deploy smoke として必須化しています。`SMOKE_TEST_IMAGE_URL` が設定されている場合は **画像 GET** も確認します
 - `production` environment に最低限必要な設定は次です
   - Variable: `APP_BASE_URL=https://<app-host>`
   - Variable: `AZURE_WEBAPP_NAME=<app-service-name>`
   - Secret: `AZURE_CLIENT_ID=<federated-credential-client-id>`
   - Secret: `AZURE_TENANT_ID=<tenant-id>`
   - Secret: `AZURE_SUBSCRIPTION_ID=<subscription-id>`
+  - Secret: `SITE_BASIC_AUTH_USERNAME=<App Service の SiteBasicAuth__Username と同じ値>`
+  - Secret: `SITE_BASIC_AUTH_PASSWORD=<SiteBasicAuth__Password が参照する secret と同じ値>`
   - Secret: `SMOKE_TEST_EMAIL=<smoke-user-email>`
   - Secret: `SMOKE_TEST_PASSWORD=<smoke-user-password>`
 - 任意で次を設定します
-  - Variable: `SMOKE_TEST_IMAGE_URL=/images/<smoke-image-id>` または `https://<app-host>/images/<smoke-image-id>`
+  - Variable: `SMOKE_TEST_IMAGE_URL=/images/<smoke-image-id>` または `https://<app-host>/images/<smoke-image-id>`（`APP_BASE_URL` と同じオリジンに限る）
 - Azure 側では、GitHub の `main` ブランチからこの workflow を信頼する federated credential を作成し、対象 App Service へデプロイ可能な権限を付与します
-- App Service のアプリ設定は workflow では変更しません。`ConnectionStrings__DefaultConnection` は Key Vault reference、`Storage__RootPath` は `/home/...` を事前に構成しておきます
+- App Service のアプリ設定は workflow では変更しません。`ConnectionStrings__DefaultConnection` は Key Vault reference、`Storage__RootPath` は `/home/...`、`SiteBasicAuth__Username` / `SiteBasicAuth__Password` は「サイト全体の Basic 認証」のとおりに事前に構成しておきます
 - 手動で再デプロイしたい場合は、Actions の `CD` workflow を `main` で `Run workflow` します
 - Production の Admin アカウントを作成・更新したい場合は、Actions の `Production Admin Seed` workflow を `main` で `Run workflow` し、confirm に `seed-production-admin` を入力します。デモデータも投入する場合だけ `PRODUCTION_ADMIN_ENV_FILE` に `DevelopmentSetup__DemoUserPassword` を含め、`seed_demo_data=true` にして、confirm に `seed-production-admin-with-demo-data` を入力します
 - smoke 用には、MyPage / Pets にアクセスできる専用ユーザーを運用で用意しておきます。画像 smoke を有効化する場合は、そのユーザーが参照できる維持画像も作成します
@@ -422,11 +483,13 @@ traces
 - `-ImageUrl` / `--image-url` を渡すと、ログイン後に認可付き画像 GET も確認します
 - Admin ユーザーで確認する場合は `-ExpectAdmin` を付けると `/Admin/Users` も確認します
 - 既に起動済みの環境を叩く場合は `-UseExistingApp` / `--use-existing-app` を使います
+- Basic 認証が有効な環境は `local-smoke.sh` で確認します（`local-smoke.ps1` は未対応）。環境変数 `SITE_BASIC_AUTH_USERNAME` と `SITE_BASIC_AUTH_PASSWORD` を設定すると、認証なしのトップが 401 になることも確認します。引数では渡しません
+- この 2 つを設定したときは、認証情報を別のサーバーや平文で送らないよう、`--base-url` は `https://<host>[:<port>]` で始まる URL に、`--image-url` はパスか `--base-url` と同じオリジンの URL に限ります。それ以外は、リクエストを送る前に失敗します
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local-smoke.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local-smoke.ps1 -Email 'admin@example.com' -Password 'Admin123!' -ExpectAdmin
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local-smoke.ps1 -UseExistingApp -BaseUrl 'https://pethealth.example.com' -Email 'smoke@example.com' -Password 'Smoke123!' -ImageUrl '/images/<image-id>'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local-smoke.ps1 -UseExistingApp -BaseUrl 'https://localhost:7115' -Email 'smoke@example.com' -Password 'Smoke123!' -ImageUrl '/images/<image-id>'
 ```
 
 ```bash
@@ -437,6 +500,7 @@ bash ./scripts/local-smoke.sh --use-existing-app --base-url 'https://pethealth.e
 
 ## セキュリティ既定値
 
+- Development 以外は、サイト全体を Basic 認証で閉じるのが既定です（`/health` を除く）
 - 認証 Cookie は `__Host-PetHealthManagement.Auth`、`Secure`、`HttpOnly`、`SameSite=Lax` です
 - ゲストの認証 Cookie は非永続で、発行から 8 時間で失効します（延長しません）
 - Anti-forgery Cookie は `__Host-PetHealthManagement.AntiForgery`、`Secure`、`HttpOnly`、`SameSite=Strict` です

@@ -29,6 +29,14 @@ jobs:
       - name: Full test suite
         run: bash ./scripts/test.sh
 
+      # The rollback workflow relies on this check. Running it here keeps an urgent
+      # rollback from being the first time it runs.
+      - name: Publish web app
+        run: dotnet publish src/PetHealthManagement.Web/PetHealthManagement.Web.csproj -c Release -o "$RUNNER_TEMP/publish" --no-build
+
+      - name: Verify Basic auth in the published app
+        run: bash ./scripts/check-published-basic-auth.sh "$RUNNER_TEMP/publish"
+
       - name: Playwright E2E tests
         run: bash ./scripts/test-e2e.sh --install-browsers
 

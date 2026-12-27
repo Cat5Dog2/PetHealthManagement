@@ -36,6 +36,24 @@ make_temp_dir() {
   echo "$temp_dir"
 }
 
+# Every request to the site goes through here, so the Basic auth credentials are
+# added in one place. They reach curl on stdin: command-line arguments are
+# visible in the process list and easy to print by accident. With credentials,
+# curl itself also refuses anything but https.
+#
+# Clear BASIC_AUTH_CURL_CONFIG in a subshell to send one request without them.
+site_curl() {
+  if [[ -n "$BASIC_AUTH_CURL_CONFIG" ]]; then
+    curl --proto '=https' --config - "$@" <<<"$BASIC_AUTH_CURL_CONFIG"
+  else
+    curl "$@"
+  fi
+}
+
+probe_status() {
+  site_curl -sS --output /dev/null --max-time 5 -w '%{http_code}' "$1" 2>/dev/null
+}
+
 wait_until_available() {
   local uri="$1"
   local startup_log_path="$2"
@@ -48,6 +66,7 @@ wait_until_available() {
   local poll_delay="${SMOKE_READY_POLL_SECONDS:-0.5}"
   local deadline=$((SECONDS + timeout_seconds))
   local http_code=""
+  local anonymous_code=""
 
   while (( SECONDS < deadline )); do
     if [[ -n "$startup_log_path" ]] && [[ -f "$startup_log_path" ]] \
@@ -59,15 +78,31 @@ wait_until_available() {
     # code alone cannot tell "ready" from "up but still failing". App Service
     # answers 500 while it finishes starting, which would otherwise let the
     # smoke run proceed against an app that is not serving yet.
-    http_code="$(curl -sS --output /dev/null --max-time 5 -w '%{http_code}' "$uri" 2>/dev/null)" || http_code=""
+    http_code="$(probe_status "$uri")" || http_code=""
     if [[ "$http_code" == "200" ]]; then
-      return 0
+      if [[ -z "$BASIC_AUTH_CURL_CONFIG" ]]; then
+        return 0
+      fi
+
+      # A 200 with credentials does not prove the gate is up: App Service can
+      # keep serving the previous version for a while after a deploy, and a
+      # version without the gate ignores the credentials. Wait until the same
+      # page is refused without them.
+      anonymous_code="$(BASIC_AUTH_CURL_CONFIG=""; probe_status "$uri")" || anonymous_code=""
+      if [[ "$anonymous_code" == "401" ]]; then
+        return 0
+      fi
     fi
 
     sleep "$poll_delay"
   done
 
   echo "Timed out waiting for $uri (last status: ${http_code:-no response})" >&2
+  if [[ "$http_code" == "401" ]]; then
+    echo "The site requires Basic auth. Check that SITE_BASIC_AUTH_USERNAME and SITE_BASIC_AUTH_PASSWORD are set and match the app settings." >&2
+  elif [[ "$http_code" == "200" ]]; then
+    echo "The site does not require Basic auth (status without credentials: ${anonymous_code:-no response}, expected 401)." >&2
+  fi
   return 1
 }
 
@@ -81,6 +116,16 @@ resolve_request_uri() {
   fi
 
   printf '%s/%s' "${base_url%/}" "${candidate#/}"
+}
+
+# Prints scheme://authority. Everything up to the first /, ? or # belongs to the
+# authority, so "https://site@other/" and "https://site.other/" both differ from
+# "https://site". Prints nothing for a URL it cannot read, such as "https:///host",
+# which curl would still accept: treat empty output as a failure.
+url_origin() {
+  if [[ "$1" =~ ^(https?://[^/?#]+) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
 }
 
 # Usage: perform_request <label> <expected_status> [curl args...]
@@ -103,7 +148,7 @@ perform_request() {
 
     set +e
     local http_code
-    http_code="$(curl -sS \
+    http_code="$(site_curl -sS \
       -o "$RESPONSE_BODY_PATH" \
       -D "$RESPONSE_HEADERS_PATH" \
       -w '%{http_code}' \
@@ -199,6 +244,41 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Credentials for a site that is closed with Basic auth. They come from the
+# environment rather than arguments so that they stay out of the process list.
+# Leave both unset for a site without the gate, such as a local run.
+SITE_BASIC_AUTH_USERNAME="${SITE_BASIC_AUTH_USERNAME:-}"
+SITE_BASIC_AUTH_PASSWORD="${SITE_BASIC_AUTH_PASSWORD:-}"
+BASIC_AUTH_CURL_CONFIG=""
+
+if [[ -n "$SITE_BASIC_AUTH_USERNAME" && -n "$SITE_BASIC_AUTH_PASSWORD" ]]; then
+  BASIC_AUTH_CURL_CONFIG="header = \"Authorization: Basic $(
+    printf '%s:%s' "$SITE_BASIC_AUTH_USERNAME" "$SITE_BASIC_AUTH_PASSWORD" | base64 | tr -d '\r\n'
+  )\""
+elif [[ -n "$SITE_BASIC_AUTH_USERNAME" || -n "$SITE_BASIC_AUTH_PASSWORD" ]]; then
+  echo "Set both SITE_BASIC_AUTH_USERNAME and SITE_BASIC_AUTH_PASSWORD, or neither." >&2
+  exit 1
+fi
+
+# site_curl adds the credentials to every request, so make sure up front that
+# every request goes to the site itself, encrypted. Only the image URL can point
+# somewhere else; all the other URLs are built from BASE_URL. The origin of
+# BASE_URL has to match an allow-list rather than avoid known bad forms, so it is
+# never empty and an image URL that cannot be read never compares equal to it.
+if [[ -n "$BASIC_AUTH_CURL_CONFIG" ]]; then
+  base_origin="$(url_origin "$BASE_URL")"
+  if [[ ! "$base_origin" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+    echo "--base-url must start with https://<host>[:<port>] when Basic auth credentials are set." >&2
+    exit 1
+  fi
+
+  if [[ -n "$IMAGE_URL" ]] \
+    && [[ "$(url_origin "$(resolve_request_uri "$BASE_URL" "$IMAGE_URL")")" != "$base_origin" ]]; then
+    echo "--image-url must be a path, or a URL with the same origin as --base-url, when Basic auth credentials are set." >&2
+    exit 1
+  fi
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(find_repo_root "$SCRIPT_DIR")"
 TEMP_DIR="$(make_temp_dir)"
@@ -252,6 +332,21 @@ else
 fi
 
 wait_until_available "$BASE_URL" "$([[ "$USE_EXISTING_APP" == "true" ]] && printf '' || printf '%s' "$STDOUT_PATH")" "$TIMEOUT_SECONDS"
+
+if [[ -n "$BASIC_AUTH_CURL_CONFIG" ]]; then
+  status_code="$(BASIC_AUTH_CURL_CONFIG=""; perform_request "Home page without Basic auth" 401 "$BASE_URL/")"
+  if [[ "$status_code" != "401" ]]; then
+    echo "Home page without Basic auth returned unexpected status code: $status_code (expected 401)" >&2
+    exit 1
+  fi
+
+  if ! grep -Eiq '^WWW-Authenticate:[[:space:]]*Basic' "$RESPONSE_HEADERS_PATH"; then
+    echo "Home page without Basic auth did not return a Basic auth challenge." >&2
+    exit 1
+  fi
+
+  log "The site is closed without Basic auth credentials."
+fi
 
 status_code="$(perform_request "Home page" 200 "$BASE_URL/")"
 if [[ "$status_code" != "200" ]]; then
@@ -335,7 +430,8 @@ if [[ -n "$IMAGE_URL" ]]; then
     exit 1
   fi
 
-  if ! grep -Fiq 'X-Content-Type-Options: nosniff' "$RESPONSE_HEADERS_PATH"; then
+  # -E rather than -F: grep 3.0 in Git for Windows aborts on -F together with -i.
+  if ! grep -Eiq '^X-Content-Type-Options:[[:space:]]*nosniff' "$RESPONSE_HEADERS_PATH"; then
     echo "Authenticated image response did not include X-Content-Type-Options: nosniff." >&2
     exit 1
   fi

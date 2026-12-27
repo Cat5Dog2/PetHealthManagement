@@ -42,6 +42,8 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          SITE_BASIC_AUTH_PASSWORD: ${{ secrets.SITE_BASIC_AUTH_PASSWORD }}
+          SITE_BASIC_AUTH_USERNAME: ${{ secrets.SITE_BASIC_AUTH_USERNAME }}
           SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_IMAGE_URL: ${{ vars.SMOKE_TEST_IMAGE_URL }}
           SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
@@ -56,11 +58,27 @@ jobs:
           [[ -n "$AZURE_SUBSCRIPTION_ID" ]] || { echo "Missing production secret AZURE_SUBSCRIPTION_ID"; exit 1; }
           [[ -n "$SMOKE_TEST_EMAIL" ]] || { echo "Missing production secret SMOKE_TEST_EMAIL"; exit 1; }
           [[ -n "$SMOKE_TEST_PASSWORD" ]] || { echo "Missing production secret SMOKE_TEST_PASSWORD"; exit 1; }
+          [[ -n "$SITE_BASIC_AUTH_USERNAME" ]] || { echo "Missing production secret SITE_BASIC_AUTH_USERNAME"; exit 1; }
+          [[ -n "$SITE_BASIC_AUTH_PASSWORD" ]] || { echo "Missing production secret SITE_BASIC_AUTH_PASSWORD"; exit 1; }
 
       - name: Checkout target ref
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.target_ref }}
+
+      # The checks around the deploy come from main. The target ref can be older than
+      # Basic auth, and its own smoke script would then accept a site open to everyone.
+      - name: Checkout scripts from main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .main
+          sparse-checkout: scripts/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Require Basic auth in the target ref
+        run: bash ./.main/scripts/check-site-basic-auth.sh "$GITHUB_WORKSPACE"
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -78,6 +96,11 @@ jobs:
 
       - name: Publish web app
         run: dotnet publish "$WEB_PROJECT_PATH" -c "$CONFIGURATION" -o "$PUBLISH_DIRECTORY" --no-build
+
+      # Reading the source cannot prove that the site is closed, so start the files to
+      # deploy as Production and look.
+      - name: Verify Basic auth in the published app
+        run: bash ./.main/scripts/check-published-basic-auth.sh "$PUBLISH_DIRECTORY"
 
       - name: Azure login
         uses: azure/login@v3
@@ -106,6 +129,8 @@ jobs:
       - name: Post-rollback smoke checks
         env:
           APP_BASE_URL: ${{ vars.APP_BASE_URL }}
+          SITE_BASIC_AUTH_USERNAME: ${{ secrets.SITE_BASIC_AUTH_USERNAME }}
+          SITE_BASIC_AUTH_PASSWORD: ${{ secrets.SITE_BASIC_AUTH_PASSWORD }}
           SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
           SMOKE_TEST_IMAGE_URL: ${{ vars.SMOKE_TEST_IMAGE_URL }}
@@ -122,4 +147,4 @@ jobs:
             SMOKE_ARGS+=(--image-url "$SMOKE_TEST_IMAGE_URL")
           fi
 
-          bash ./scripts/local-smoke.sh "${SMOKE_ARGS[@]}"
+          bash ./.main/scripts/local-smoke.sh "${SMOKE_ARGS[@]}"
