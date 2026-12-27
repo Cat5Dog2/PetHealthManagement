@@ -10,10 +10,20 @@ namespace PetHealthManagement.Web.Tests.Integration;
 
 public sealed class HealthEndpointIntegrationTests
 {
-    [Fact]
-    public async Task Health_ReturnsOk_WithoutAuthenticationOrDatabase()
+    [Theory]
+    [InlineData("false")]
+    [InlineData("true")]
+    public async Task Health_ReturnsOk_WithoutAuthenticationOrDatabase(string siteBasicAuthEnabled)
     {
-        using var baseFactory = new IntegrationTestWebApplicationFactory();
+        using var baseFactory = new IntegrationTestWebApplicationFactory
+        {
+            Settings = new Dictionary<string, string?>
+            {
+                ["SiteBasicAuth:Enabled"] = siteBasicAuthEnabled,
+                ["SiteBasicAuth:Username"] = "reviewer",
+                ["SiteBasicAuth:Password"] = "health-test-password"
+            }
+        };
         using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
         {
             services.RemoveAll<IAuthenticationService>();

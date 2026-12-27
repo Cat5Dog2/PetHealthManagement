@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PetHealthManagement.Web.Data;
@@ -21,9 +22,23 @@ internal sealed class IntegrationTestWebApplicationFactory : WebApplicationFacto
 
     public bool GuestLoginEnabled { get; init; } = true;
 
+    // appsettings や環境変数と同じキーで上書きする設定（例：SiteBasicAuth:Enabled）。null は未設定として上書きする
+    public IReadOnlyDictionary<string, string?> Settings { get; init; } = new Dictionary<string, string?>();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
+        builder.ConfigureAppConfiguration((_, configuration) =>
+        {
+            // 開発者の環境変数・user-secrets・.env にある値でテストの結果が変わらないよう、最後に上書きする
+            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["SiteBasicAuth:Enabled"] = "false",
+                ["SiteBasicAuth:Username"] = null,
+                ["SiteBasicAuth:Password"] = null
+            });
+            configuration.AddInMemoryCollection(Settings);
+        });
 
         builder.ConfigureServices(services =>
         {

@@ -72,6 +72,11 @@ public sealed class E2EWebApplicationFactory : WebApplicationFactory<Program>
                 options.Enabled = true;
                 options.CleanupEnabled = false;
             });
+            // Keep the site open even if the developer turned Basic auth on through environment variables or .env.
+            services.PostConfigure<SiteBasicAuthOptions>(options =>
+            {
+                options.Enabled = false;
+            });
 
             services.AddAuthentication(options =>
                 {

@@ -65,6 +65,7 @@ builder.Services.AddDefaultIdentity<ApplicationUser>(options => options.SignIn.R
 builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection("Storage"));
 builder.Services.Configure<DevelopmentSetupOptions>(builder.Configuration.GetSection(DevelopmentSetupOptions.SectionName));
 builder.Services.Configure<GuestLoginOptions>(builder.Configuration.GetSection(GuestLoginOptions.SectionName));
+builder.Services.Configure<SiteBasicAuthOptions>(builder.Configuration.GetSection(SiteBasicAuthOptions.SectionName));
 builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IImageStorageService, FileSystemImageStorageService>();
 builder.Services.AddScoped<IDevelopmentSetupService, DevelopmentSetupService>();
@@ -140,11 +141,7 @@ var uploadRequestLimitLogger = app.Services.GetRequiredService<ILoggerFactory>()
 var unhandledExceptionLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("UnhandledRequestExceptions");
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
-{
-    app.UseMigrationsEndPoint();
-}
-else
+if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error/500");
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
@@ -224,6 +221,14 @@ app.Use(async (context, next) =>
     }
 });
 app.UseHttpsRedirection();
+// サイト全体の Basic 認証。ID とパスワードを平文で送らせないよう HTTPS への転送の後、
+// 静的ファイルを含む全エンドポイントを閉じられるようルーティングと認証の前に置く。
+app.UseMiddleware<SiteBasicAuthMiddleware>();
+if (app.Environment.IsDevelopment())
+{
+    app.UseMigrationsEndPoint();
+}
+
 app.UseRouting();
 
 app.UseAuthentication();

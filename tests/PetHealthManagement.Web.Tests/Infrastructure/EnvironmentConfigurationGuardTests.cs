@@ -18,6 +18,28 @@ public class EnvironmentConfigurationGuardTests
         Assert.Equal(expectedConnectionString, configuration.GetConnectionString("DefaultConnection"));
     }
 
+    [Theory]
+    [InlineData("Development", false)]
+    [InlineData("Staging", true)]
+    [InlineData("Production", true)]
+    public void EnvironmentSpecificAppSettings_EnableSiteBasicAuthOutsideDevelopment_WithoutCredentials(string environmentName, bool expectedEnabled)
+    {
+        var options = BuildConfiguration(environmentName)
+            .GetSection(SiteBasicAuthOptions.SectionName)
+            .Get<SiteBasicAuthOptions>();
+
+        Assert.NotNull(options);
+        Assert.Equal(expectedEnabled, options.Enabled);
+        Assert.Null(options.Username);
+        Assert.Null(options.Password);
+    }
+
+    [Fact]
+    public void SiteBasicAuth_IsEnabled_WhenConfigurationIsMissing()
+    {
+        Assert.True(new SiteBasicAuthOptions().Enabled);
+    }
+
     [Fact]
     public void Validate_AllowsDevelopmentConfiguration()
     {
